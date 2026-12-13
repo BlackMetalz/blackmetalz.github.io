@@ -4,6 +4,15 @@ on:
   push:
     branches:
       - master  # Replace with your default branch
+    paths-ignore:
+      # WIP drafts are kept as *.md.bak so Pelican ignores them. A push that
+      # touches nothing but these cannot change the built site, so skip the
+      # build. If a commit touches a .bak AND a real file, the build still runs.
+      - '**.bak'
+
+  # Manual "Run workflow" button in the Actions tab. Needed as an escape hatch
+  # now that paths-ignore can skip builds: lets you rebuild without a junk commit.
+  workflow_dispatch:
 
 jobs:
   build:

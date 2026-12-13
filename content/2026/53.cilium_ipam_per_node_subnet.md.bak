@@ -1,0 +1,218 @@
+Title: [WIP] [Container Networking Series - Part 5] Per-Node Subnet Is a Design Choice, Not a Kubernetes Rule
+Date: 2026-12-14
+Category: Knowledge Base
+Tags: container, k8s, cilium
+
+> **Status: WIP note, not published.** Captured 2026-12-14 while studying Cilium IPAM.
+> Do the lab first, then rewrite this into a real article.
+
+---
+
+## TL;DR (the claim being tested)
+
+**Question:** does every node need its own subnet?
+
+**Answer:** No. The Kubernetes network model requires only two things:
+
+1. every Pod gets a unique IP cluster-wide
+2. Pods talk to each other without NAT
+
+It says nothing about per-node subnets. A per-node PodCIDR is an **implementation choice**
+made by route-based CNIs (flannel, kubenet, Cilium `kubernetes` / `cluster-pool` mode),
+not a rule of Kubernetes.
+
+What Part 4 (`41.cilium_cni_k8s.md`) says is correct *within its scope* — it is scoped to
+`ipam.mode=kubernetes` on Kind. This article is the generalisation that was deliberately
+left out there.
+
+---
+
+## PART A — THE LAB (do this first)
+
+Reuse the Kind + Cilium cluster from Part 4.
+
+### A1. See who holds the ledger in `ipam.mode=kubernetes`
+
+```bash
+# ledger 1: Kubernetes core, written by kube-controller-manager
+kubectl get nodes -o custom-columns=NODE:.metadata.name,PODCIDR:.spec.podCIDR
+
+# ledger 2: Cilium's own CRD
+kubectl get ciliumnodes -o custom-columns=NODE:.metadata.name,POOL:.spec.ipam.podCIDRs
+```
+
+**Expected:** ledger 2 is a copy of ledger 1. Cilium is a consumer here, not the allocator.
+
+### A2. Prove who writes `node.spec.podCIDR`
+
+```bash
+docker exec kind-control-plane \
+  grep -E "allocate-node-cidrs|cluster-cidr|node-cidr-mask-size" \
+  /etc/kubernetes/manifests/kube-controller-manager.yaml
+```
+
+**Hypothesis to confirm:** `--allocate-node-cidrs=true` is the switch. Without it,
+`node.spec.podCIDR` is empty — and a cluster can still be perfectly healthy
+(that is exactly what EKS + VPC CNI looks like).
+
+### A3. Switch to `cluster-pool` and watch the ledger change hands
+
+```bash
+helm upgrade cilium cilium/cilium -n kube-system --reuse-values \
+  --set ipam.mode=cluster-pool \
+  --set ipam.operator.clusterPoolIPv4PodCIDRList="{10.245.0.0/16}" \
+  --set ipam.operator.clusterPoolIPv4MaskSize=24
+
+kubectl -n kube-system rollout restart ds/cilium
+kubectl -n kube-system rollout restart deploy/cilium-operator
+```
+
+Then re-run the two commands from A1.
+
+**Expected:** `node.spec.podCIDR` still shows the OLD `10.244.x` (nobody cleans it up),
+but `CiliumNode` now shows `10.245.x` allocated by the **Cilium Operator**.
+New Pods get `10.245.x`. Old Pods keep their old IP until recreated.
+
+> Open question to settle in the lab: do old Pods actually break during the switch,
+> or do they keep working until deleted? Test with a long-running curl loop. Guess: they
+> keep working on-node, but cross-node routing for them breaks. VERIFY, DO NOT ASSUME.
+
+### A4. Make the scale trap happen on purpose
+
+```bash
+# /16 cluster CIDR + /24 per node = hard ceiling of 256 nodes
+# shrink it so the ceiling is reachable on a laptop:
+#   clusterPoolIPv4PodCIDRList = 10.246.0.0/22  +  MaskSize = 24  => only 4 nodes
+```
+
+Then `kind create node` past the limit (or scale the Kind config to 5 workers).
+
+**Expected:** the 5th node never becomes Ready. Check:
+
+```bash
+kubectl get ciliumnodes <node> -o yaml | grep -A5 ipam
+kubectl -n kube-system logs deploy/cilium-operator | grep -i "no more\|exhaust\|pool"
+```
+
+This is the screenshot worth keeping for the article.
+
+### A5. Overlay vs native routing — who needs to know the route
+
+```bash
+kubectl -n kube-system exec ds/cilium -- cilium-dbg status | grep -i routing
+ip route show | grep 10.24    # run on the node: overlay = no pod routes in the host table
+```
+
+---
+
+## PART B — THE THEORY (read after labbing)
+
+### B1. Why per-node subnet exists at all
+
+It trades **routing table size** for **wasted IPs**.
+
+With a per-node subnet, reaching any Pod on a node is ONE route:
+
+```
+10.244.1.0/24 via 192.168.1.11
+10.244.2.0/24 via 192.168.1.12
+```
+
+Without it, every individual Pod IP needs its own route. A 200-node cluster at
+100 Pods/node = 20,000 routes to sync everywhere. The underlay / BGP mesh dies.
+
+The cost: a `/24` is 254 addresses, but kubelet defaults to **110 Pods per node**.
+More than half of every block is allocated and never used.
+
+### B2. The scale trap (production-grade footgun)
+
+```
+clusterCIDR = 10.244.0.0/16
+per-node    = /24
+=> hard ceiling of 256 nodes
+```
+
+Node 257 joins, gets no PodCIDR, stays NotReady forever. And
+`--cluster-cidr` on kube-controller-manager **cannot be changed on a live cluster** —
+fixing it means rebuilding. The mask typed at install time is a 3-year decision.
+
+Same maths applies to `clusterPoolIPv4MaskSize` in Cilium cluster-pool mode.
+
+### B3. Cilium IPAM modes
+
+| IPAM mode | Per-node subnet? | Who allocates | Where to look |
+|---|---|---|---|
+| `kubernetes` | Yes | kube-controller-manager | `node.spec.podCIDR` |
+| `cluster-pool` (default) | Yes | Cilium Operator | CRD `CiliumNode` |
+| `eni` (AWS) | **No** | Cloud, from the VPC subnet | ENI secondary IPs |
+| `azure` | **No** | Cloud | Azure IPConfigurations |
+| `multi-pool` | Yes, several pools | Cilium Operator | pools per namespace/workload |
+
+`kubernetes` and `cluster-pool` differ only in **who keeps the ledger** — the network
+model is identical. `eni`/`azure` genuinely drop the per-node subnet.
+
+### B4. Counter-examples outside Cilium
+
+- **AWS VPC CNI (EKS default):** Pods get real VPC IPs out of the subnet they *share*
+  with the node. No per-node Pod CIDR at all. Pods are first-class VPC citizens
+  (security groups, VPC flow logs work on them directly).
+- **Calico IPAM:** allocates `/26` blocks per node, but a node that exhausts its block can
+  **borrow** from another node's block. So the subnet stops being "owned" by one node, and
+  the route table grows a /32 for each borrowed address. Scaling pressure made visible.
+
+### B5. The layer underneath: overlay vs native routing
+
+Per-node subnet answers "how many routes", but *who must learn them* depends on datapath:
+
+- **Overlay (VXLAN / Geneve)** — Cilium's default. Pod CIDRs are encapsulated in UDP, so
+  the physical network never has to know about `10.244.x.x`. Cost: ~50 bytes of MTU.
+- **Native routing** (`routingMode=native`): packets hit the wire as-is, so the underlay
+  MUST know the routes. Either run BGP to advertise them, or keep every node in one L2
+  domain with `autoDirectNodeRoutes=true`.
+
+This is where the per-node subnet pays off: BGP advertises **one prefix per node**
+instead of one per Pod.
+
+---
+
+## PART C — ARTICLE OUTLINE (when writing it up)
+
+Series slot: **Part 5**, after `41.cilium_cni_k8s.md`. Remember to update the series
+header links in parts 1-4 (`37`, `39`, `40`, `41`).
+
+1. Hook: the classic `cni0` + `10.244.0.1` diagram everyone learns from, and the wrong
+   conclusion it quietly teaches
+2. What Kubernetes actually mandates (the 2 rules) — keep it short
+3. Why per-node subnet exists: the routing-table-vs-wasted-IP trade (B1)
+4. Lab A1 + A2: two ledgers, one allocator
+5. Lab A3: switching the ledger to cluster-pool
+6. Lab A4: breaking it on purpose — the 256-node ceiling (B2)
+7. The counter-examples: VPC CNI, Calico borrowing (B4)
+8. Overlay vs native routing (B5)
+9. Closing: "the real question is not *does each node have a subnet*, it is
+   **who allocates the IP, and who needs to know the route to it**"
+
+### Loose end from 2026-12-14
+
+`content/2025/26.cca_exam.md:247` maps Cilium IPAM mode `kubernetes` to
+"Managed K8s (GKE, EKS, AKS)". EKS defaults to AWS VPC CNI, not Cilium kubernetes-IPAM,
+so that row is misleading. Decided: not fixing yet. Fix it when this article lands.
+
+---
+
+## References (all verified HTTP 200 on 2026-12-14)
+
+- Kubernetes network model: <https://kubernetes.io/docs/concepts/cluster-administration/networking/>
+- kube-controller-manager flags (`--allocate-node-cidrs`, `--cluster-cidr`, `--node-cidr-mask-size`): <https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/>
+- EKS Pod networking (VPC CNI): <https://docs.aws.amazon.com/eks/latest/userguide/pod-networking.html>
+- Cilium IPAM concepts: <https://docs.cilium.io/en/stable/network/concepts/ipam/>
+- Cilium cluster-pool IPAM: <https://docs.cilium.io/en/stable/network/concepts/ipam/cluster-pool/>
+- Cilium routing modes (overlay vs native): <https://docs.cilium.io/en/stable/network/concepts/routing/>
+
+Still to find before publishing:
+
+- Calico IPAM block borrowing — exact doc page + wording still not located.
+  `docs.tigera.io/calico/latest/networking/ipam/ip-autodetection` resolves but is the
+  WRONG page (it covers node IP autodetection, not block affinity/borrowing).
+  Look for "IP address management" / block affinity instead. Until then, treat the
+  borrowing claim in B4 as unverified.
