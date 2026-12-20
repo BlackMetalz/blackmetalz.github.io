@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <link rel="stylesheet" type="text/css" href="https://blackmetalz.github.io/theme/css/elegant.prod.9e9d5ce754.css" media="screen">
+        <link rel="stylesheet" type="text/css" href="https://blackmetalz.github.io/theme/css/custom.css" media="screen">
+
+        <link rel="dns-prefetch" href="//fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com/" crossorigin>
+
+        <meta name="author" content="kienlt" />
+
+        <meta property="og:type" content="article" />
+        <meta name="twitter:card" content="summary">
+
+<meta name="keywords" content="prometheus, thanos, monitoring, k8s, Knowledge Base, " />
+
+<meta property="og:title" content="TIL: Prometheus Recording Rules - 300x Fewer Samples for the Same Dashboard "/>
+<meta property="og:url" content="https://blackmetalz.github.io/til-prometheus-recording-rules.html" />
+<meta property="og:description" content="" />
+<meta property="og:site_name" content="Kienlt&#39;s notebook" />
+<meta property="og:article:author" content="kienlt" />
+<meta property="og:article:published_time" content="2026-12-21T00:00:00+07:00" />
+<meta name="twitter:title" content="TIL: Prometheus Recording Rules - 300x Fewer Samples for the Same Dashboard ">
+<meta name="twitter:description" content="">
+
+        <title>TIL: Prometheus Recording Rules - 300x Fewer Samples for the Same Dashboard  · Kienlt&#39;s notebook
+</title>
+        <link href="https://blackmetalz.github.io/feeds/all.atom.xml" type="application/atom+xml" rel="alternate" title="Kienlt&#39;s notebook - Full Atom Feed" />
+
+
+
+    </head>
+    <body>
+        <div id="content">
+            <div class="navbar navbar-static-top">
+                <div class="navbar-inner">
+                    <div class="container-fluid">
+                        <a class="btn btn-navbar" data-toggle="collapse" data-target=".nav-collapse">
+                            <span class="icon-bar"></span>
+                            <span class="icon-bar"></span>
+                            <span class="icon-bar"></span>
+                        </a>
+                        <a class="brand" href="https://blackmetalz.github.io/"><span class=site-name>Kienlt's notebook</span></a>
+                        <div class="nav-collapse collapse">
+                            <ul class="nav pull-right top-menu">
+                                <li >
+                                    <a href=
+                                       https://blackmetalz.github.io
+                                    >Home</a>
+                                </li>
+                                <li ><a href="https://blackmetalz.github.io/categories.html">Categories</a></li>
+                                <li ><a href="https://blackmetalz.github.io/tags.html">Tags</a></li>
+                                <li ><a href="https://blackmetalz.github.io/archives.html">Archives</a></li>
+                                <li><form class="navbar-search" action="https://blackmetalz.github.io/search.html" onsubmit="return validateForm(this.elements['q'].value);"> <input type="text" class="search-query" placeholder="Search" name="q" id="tipue_search_input"></form></li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="container-fluid">
+                <div class="row-fluid">
+                    <div class="span1"></div>
+                    <div class="span10">
+<article itemscope>
+<div class="row-fluid">
+    <header class="page-header span10 offset2">
+        <h1>
+            <a href="https://blackmetalz.github.io/til-prometheus-recording-rules.html">
+                TIL: Prometheus Recording Rules - 300x Fewer Samples for the Same Dashboard
+            </a>
+        </h1>
+    </header>
+</div>
+
+<div class="row-fluid">
+        <div class="span8 offset2 article-content">
+            
+            <h1 id="introduction">Introduction</h1>
+<p>Sometimes the problem is not "we need more resources". Sometimes the problem is one Grafana panel xD</p>
+<p>Last week I got an alert: <code>WorkspaceContainerRestarted</code>, reason <code>OOMKilled</code>. The victim was Thanos Query, running with the default 512Mi memory limit. Okay, easy one: bump it to 1Gi, merge, done. Nope, OOMKilled again as soon as I opened the dashboard. Fine, 2Gi then.</p>
+<p><img alt="Thanos Query memory spike right before OOMKilled at 512Mi" src="images/2026/12/01.png" /></p>
+<p>Then, with 2Gi, I opened the "Node Basics" dashboard with its <strong>default</strong> settings: all nodes (22 nodes), last 6 hours. Thanos Query went from ~40MiB to <strong>~1.8GiB / 2Gi in 3 minutes</strong> and got OOMKilled for the third time. LOL. Just opening the dashboard, nothing fancy. No screenshot of that one, and 1.8GiB is only the last sample before the kill, so the real peak is a bit higher.</p>
+<p>So more RAM was clearly not the answer. Let's see why.</p>
+<hr />
+<h1 id="the-setup">The setup</h1>
+<p>A bit of context first, otherwise the numbers below won't make much sense.</p>
+<p>Every customer workspace gets its own monitoring stack on k8s: one Prometheus plus a Thanos stack for long-term storage.</p>
+<p>Write path, how a metric gets in:</p>
+<div class="highlight"><pre><span></span><code>HPC nodes (node_exporter)
+    |  an agent pushes to a relay
+    v
+Metrics relay
+    |  Prometheus scrapes it every 30s
+    v
+Prometheus          keeps 48h, runs the recording rules
+    |  Thanos sidecar uploads 2h blocks
+    v
+Object storage (S3)
+</code></pre></div>
+
+<p>Read path, how Grafana gets it back:</p>
+<div class="highlight"><pre><span></span><code>Grafana
+    |
+    v
+Query Frontend      splits long ranges by day, caches in Redis
+    |
+    v
+Thanos Query        runs the PromQL engine in its own memory
+    |
+    +--&gt; Thanos sidecar --&gt; Prometheus         last 48h
+    |
+    +--&gt; Store Gateway  --&gt; Object storage     older than 24h (my setting)
+</code></pre></div>
+
+<p>What each piece does (basics):</p>
+<ul>
+<li><strong>Prometheus</strong> scrapes every 30s and keeps only 48h locally. It's also the component that <strong>evaluates recording rules</strong> (more on that later).</li>
+<li><strong>Thanos sidecar</strong> sits next to Prometheus. It uploads finished blocks to object storage and answers queries for recent data by reading from Prometheus.</li>
+<li><strong>Store Gateway</strong> answers queries for older data by reading blocks from object storage. The "older than 24h" in the diagram is a setting in my stack.</li>
+<li><strong>Thanos Query</strong> gets a PromQL query, pulls raw data from the sidecar and/or Store Gateway, and runs the PromQL engine <strong>in its own memory</strong>.</li>
+<li><strong>Query Frontend</strong> sits in front of Query. It splits long ranges into 1-day pieces, runs them in parallel, and caches the results.</li>
+<li><strong>Compactor</strong> (not in the picture) merges and downsamples blocks in object storage.</li>
+</ul>
+<p>So for a 6h panel: Grafana -&gt; Query Frontend -&gt; Thanos Query -&gt; sidecar -&gt; Prometheus. Thanos Query and Prometheus both do real work. For a 7-day panel, most of the data comes from Store Gateway and object storage instead.</p>
+<p>Each workspace stack is sized for a "normal" customer. This customer is not normal or I'm just bad xD</p>
+<p>Quick vocab:</p>
+<ul>
+<li><strong>Metric</strong>: the name, e.g. <code>node_cpu_seconds_total</code>.</li>
+<li><strong>Series</strong> (time series): metric name + a unique combination of label values. Change any single label value and you get a different series.</li>
+<li><strong>Sample</strong>: one <code>(timestamp, value)</code> point in one series. Every scrape adds 1 sample to each series, so with a 30s scrape interval each series gets 2 samples per minute.</li>
+<li><strong>Cardinality</strong>: how many series a metric has.</li>
+</ul>
+<p>If you like the key-value way of thinking: the <strong>series is the key</strong>, and the <strong>value is a list of samples</strong> that grows by one every scrape:</p>
+<div class="highlight"><pre><span></span><code>node_cpu_seconds_total{cpu=&quot;0&quot;, mode=&quot;idle&quot;}  -&gt;  [(t1, 1000.0), (t2, 1029.8), ...]
+node_cpu_seconds_total{cpu=&quot;1&quot;, mode=&quot;idle&quot;}  -&gt;  [(t1,  998.2), (t2, 1028.1), ...]
+node_cpu_seconds_total{cpu=&quot;0&quot;, mode=&quot;user&quot;}  -&gt;  [(t1,   12.4), (t2,   12.9), ...]
+</code></pre></div>
+
+<p>Three different keys: change the <code>cpu</code>, or change the <code>mode</code>, and it is a different series with its own list of samples.</p>
+<hr />
+<h1 id="why-it-blew-up">Why it blew up</h1>
+<p>The monitored servers are HPC nodes, and they are fuckin' big: most of them have <strong>320 CPU cores</strong>. The dashboard calculated CPU usage the classic way:</p>
+<div class="highlight"><pre><span></span><code><span class="mi">1</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="k">avg</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">rate</span><span class="o">(</span><span class="nv">node_cpu_seconds_total</span><span class="p">{</span><span class="nl">mode</span><span class="o">=</span><span class="p">&quot;</span><span class="s">idle</span><span class="p">&quot;}[</span><span class="s">5m</span><span class="p">]</span><span class="o">))</span>
+</code></pre></div>
+
+<p>Looks fine, right? But <code>node_cpu_seconds_total</code> has <strong>one series per core per mode</strong>, and node_exporter counts one <code>cpu="N"</code> per <strong>logical CPU</strong>. This cluster has <strong>6592 logical CPUs</strong> ("cores" from now on, to keep it simple). Each of them reports 8 modes, so:</p>
+<div class="highlight"><pre><span></span><code>6592 cores x 8 modes (idle, user, system, iowait, ...) = 52736 series
+only mode=&quot;idle&quot;                                       =  6592 series
+</code></pre></div>
+
+<p>Scrape interval is 30s, so the default 6h range means:</p>
+<div class="highlight"><pre><span></span><code>6h = 6 x 120 samples/hour  = 720 samples per series
+6592 series x 720 samples  = 4746240 samples (~4.7M) for ONE query
+</code></pre></div>
+
+<p>Here are the 4 range panels that used the raw metric (the <code>node_ip=~"$node"</code> filter is removed to keep it short):</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># Cluster CPU (stat)</span>
+<span class="mi">100</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="o">(</span><span class="mi">1</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="k">avg</span><span class="o">(</span><span class="kr">rate</span><span class="o">(</span><span class="nv">node_cpu_seconds_total</span><span class="p">{</span><span class="nl">mode</span><span class="o">=</span><span class="p">&quot;</span><span class="s">idle</span><span class="p">&quot;}[</span><span class="err">$__rate_interval</span><span class="p">]</span><span class="o">)))</span>
+
+<span class="c1"># Nodes CPU &gt;= 90% (stat)</span>
+<span class="k">count</span><span class="o">(</span><span class="mi">100</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="o">(</span><span class="mi">1</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="k">avg</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">rate</span><span class="o">(</span><span class="nv">node_cpu_seconds_total</span><span class="p">{</span><span class="nl">mode</span><span class="o">=</span><span class="p">&quot;</span><span class="s">idle</span><span class="p">&quot;}[</span><span class="err">$__rate_interval</span><span class="p">]</span><span class="o">)))</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mi">90</span><span class="o">)</span><span class="w"> </span><span class="ow">or</span><span class="w"> </span><span class="kr">vector</span><span class="o">(</span><span class="mi">0</span><span class="o">)</span>
+
+<span class="c1"># CPU usage by node (time series)</span>
+<span class="mi">100</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="o">(</span><span class="mi">1</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="k">avg</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">rate</span><span class="o">(</span><span class="nv">node_cpu_seconds_total</span><span class="p">{</span><span class="nl">mode</span><span class="o">=</span><span class="p">&quot;</span><span class="s">idle</span><span class="p">&quot;}[</span><span class="err">$__rate_interval</span><span class="p">]</span><span class="o">)))</span>
+
+<span class="c1"># Load 5m per core by node (time series)</span>
+<span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="nv">node_load5</span><span class="o">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="k">count</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="nv">node_cpu_seconds_total</span><span class="p">{</span><span class="nl">mode</span><span class="o">=</span><span class="p">&quot;</span><span class="s">idle</span><span class="p">&quot;}</span><span class="o">)</span>
+</code></pre></div>
+
+<p>All 4 read the same 6592 idle series. A 6h range is served by the Thanos sidecar, which reads it from Prometheus, so Prometheus memory spiked too:</p>
+<p><img alt="Prometheus memory spikes while the dashboard was open" src="images/2026/12/02.png" /></p>
+<p>When I built this dashboard I only had ~15 minutes of data to test with, right after node_exporter went in. I never opened it again, LOL.</p>
+<hr />
+<h1 id="what-i-tried-already-with-common-sense-more-resources-lighter-dashboard">What I tried already with common sense (more resources, lighter dashboard)</h1>
+<p>Before the real fix, I did the usual stuff first:</p>
+<ul>
+<li>More memory. Thanos Query went 512Mi -&gt; 1Gi -&gt; 2Gi, Store Gateway from 1Gi to 2Gi:</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="nt">query</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">resources</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">limits</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2Gi</span><span class="w">    </span><span class="c1"># was 512Mi, then 1Gi</span>
+<span class="nt">storegateway</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">resources</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">limits</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2Gi</span><span class="w">    </span><span class="c1"># was 1Gi</span>
+</code></pre></div>
+
+<ul>
+<li>Collapse all dashboard rows except Overview. Grafana only queries panels inside a collapsed row when you expand it.</li>
+<li>Default the node variable to a single node and the time range to <code>now-5m</code>.</li>
+<li>Give Store Gateway more CPU. It was being <strong>throttled</strong> at the default 500m, and <code>get_range</code> p99 was 49s (<code>thanos_objstore_bucket_operation_duration_seconds{operation="get_range"}</code>).</li>
+</ul>
+<p>Result: 5m is fine but a single node with a 7-day range still hit <code>request timeout</code>.</p>
+<p>Only 320 series, but 7 days of raw per-core data is still a lot of chunks to read from object storage. Thanos Query (now with 2Gi) was still spiking:</p>
+<p><img alt="Thanos Query memory after the quick fixes" src="images/2026/12/03.png" /></p>
+<hr />
+<h1 id="recording-rules-again">Recording rules, again</h1>
+<p>Not my first time with recording rules. Sloth generates a pile of them for SLOs, I wrote about it <a href="https://blackmetalz.github.io/what-is-sla-slo-sli-slo-generator-introduction-sloth-and-dynamic-rules-for-slo.html">here</a>. But I always filed them under "SLO stuff". First time I write one by hand just to save the query layer.</p>
+<p>What it actually is:</p>
+<ul>
+<li>A PromQL query that Prometheus runs by itself, every <code>evaluation_interval</code> (30s for me).</li>
+<li>The result is stored as a <strong>new metric</strong>.</li>
+<li>Dashboard reads that small metric instead of the raw one.</li>
+<li>In my stack, Prometheus' own rule manager does it. Not Grafana, not Thanos.</li>
+<li>It reads from local TSDB, mostly the head block in memory, so it's cheap and fast.</li>
+</ul>
+<p>Remember: <code>evaluation_interval</code> is NOT <code>scrape_interval</code>. Two different settings. One is how often Prometheus pulls metrics in, the other is how often it runs the rules. Mine are both 30s, coincidence, not a requirement.</p>
+<p>Using kube-prometheus-stack, so the rule goes into <code>additionalPrometheusRulesMap</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">additionalPrometheusRulesMap</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">node-cpu</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">groups</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">node-cpu.rules</span>
+<span class="w">        </span><span class="nt">rules</span><span class="p">:</span>
+<span class="w">          </span><span class="c1"># This shit generated by AI that fit my context!</span>
+<span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">record</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">node_ip:node_cpu_utilisation:avg_rate5m</span>
+<span class="w">            </span><span class="nt">expr</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+<span class="w">              </span><span class="no">clamp(</span>
+<span class="w">                </span><span class="no">1 - avg by (node_ip) (rate(node_cpu_seconds_total{mode=&quot;idle&quot;}[5m])),</span>
+<span class="w">                </span><span class="no">0, 1</span>
+<span class="w">              </span><span class="no">)</span>
+<span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">record</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">node_ip:node_cpu_cores:count</span>
+<span class="w">            </span><span class="nt">expr</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">count by (node_ip) (node_cpu_seconds_total{mode=&quot;idle&quot;})</span>
+</code></pre></div>
+
+<p>First rule, from the inside out:</p>
+<ul>
+<li><code>node_cpu_seconds_total{mode="idle"}</code>: counter, "how many seconds this core was idle". 1 series per core.</li>
+<li><code>rate(...[5m])</code>: idle seconds per second. <code>1</code> = doing nothing, <code>0</code> = 100% busy.</li>
+<li><code>avg by (node_ip)</code>: average all 320 cores, so 1 value per node.</li>
+<li><code>1 - ...</code>: idle ratio becomes utilisation.</li>
+<li><code>clamp(..., 0, 1)</code>: kill the small negative values. Ugly but it works xD</li>
+</ul>
+<p>Second rule just counts the idle series per node = number of cores on that node. I need it for the <strong>Cluster CPU</strong> stat panel, which is just busy cores / all cores:</p>
+<div class="highlight"><pre><span></span><code><span class="mi">100</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">sum</span><span class="o">(</span><span class="nv">node_ip</span><span class="err">:</span><span class="nv">node_cpu_utilisation</span><span class="err">:</span><span class="nv">avg_rate5m</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">on</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="nv">node_ip</span><span class="err">:</span><span class="nv">node_cpu_cores</span><span class="err">:</span><span class="k">count</span><span class="o">)</span>
+<span class="w">    </span><span class="o">/</span><span class="w"> </span><span class="k">sum</span><span class="o">(</span><span class="nv">node_ip</span><span class="err">:</span><span class="nv">node_cpu_cores</span><span class="err">:</span><span class="k">count</span><span class="o">)</span>
+</code></pre></div>
+
+<p>The part I almost forgot: <strong>the dashboard has to use the new metric</strong>. Prometheus does not rewrite your queries for you. Grafana still asking for <code>node_cpu_seconds_total</code> = the rule runs for nothing xD</p>
+<p>So every panel got rewritten:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># CPU usage by node</span>
+<span class="c1"># before</span>
+<span class="mi">100</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="o">(</span><span class="mi">1</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="k">avg</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">rate</span><span class="o">(</span><span class="nv">node_cpu_seconds_total</span><span class="p">{</span><span class="nl">mode</span><span class="o">=</span><span class="p">&quot;</span><span class="s">idle</span><span class="p">&quot;,</span><span class="w"> </span><span class="nl">node_ip</span><span class="o">=~</span><span class="p">&quot;</span><span class="s">$node</span><span class="p">&quot;}[</span><span class="err">$__rate_interval</span><span class="p">]</span><span class="o">)))</span>
+<span class="c1"># after</span>
+<span class="mi">100</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="err">:</span><span class="nv">node_cpu_utilisation</span><span class="err">:</span><span class="nv">avg_rate5m</span><span class="p">{</span><span class="nl">node_ip</span><span class="o">=~</span><span class="p">&quot;</span><span class="s">$node</span><span class="p">&quot;}</span><span class="o">)</span>
+
+<span class="c1"># Cores per node (used by &quot;Load per core&quot;)</span>
+<span class="c1"># before</span>
+<span class="k">count</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="nv">node_cpu_seconds_total</span><span class="p">{</span><span class="nl">mode</span><span class="o">=</span><span class="p">&quot;</span><span class="s">idle</span><span class="p">&quot;,</span><span class="w"> </span><span class="nl">node_ip</span><span class="o">=~</span><span class="p">&quot;</span><span class="s">$node</span><span class="p">&quot;}</span><span class="o">)</span>
+<span class="c1"># after</span>
+<span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="nv">node_ip</span><span class="err">:</span><span class="nv">node_cpu_cores</span><span class="err">:</span><span class="k">count</span><span class="p">{</span><span class="nl">node_ip</span><span class="o">=~</span><span class="p">&quot;</span><span class="s">$node</span><span class="p">&quot;}</span><span class="o">)</span>
+</code></pre></div>
+
+<hr />
+<h1 id="how-much-does-one-evaluation-cost">How much does one evaluation cost?</h1>
+<p>Every 30s, Prometheus runs the group once (22 nodes = 22 samples):</p>
+<div class="highlight"><pre><span></span><code>Rule 1 (rate [5m]) : reads 6592 series x 10 samples = ~66k samples -&gt; writes 22 samples
+Rule 2 (count)     : reads 6592 series x 1 sample   = ~6.6k samples -&gt; writes 22 samples
+------------------------------------------------------------------------------------
+Total per 30s      : ~72k samples read, 44 samples written
+</code></pre></div>
+
+<p>Only the <code>idle</code> series are touched. The other 7 modes (~46k series) are never read.</p>
+<hr />
+<h1 id="the-result">The result</h1>
+<p>Before the numbers: this is my cluster at one moment, not a benchmark. I watched it for a few minutes, not a week, so don't read the exact values too hard, ok? But reading ~300x fewer samples is going to be faster for fucking sure xD</p>
+<p>Samples read for the same panel, all nodes:</p>
+<div class="highlight"><pre><span></span><code>                        6h (default)                       2 days
+Raw query     : 6592 x 720 = 4746240 samples   6592 x 5760 = 37969920 samples
+Recording rule:   22 x 720 =   15840 samples     22 x 5760 =   126720 samples
+</code></pre></div>
+
+<p><strong>0.33% of the samples, ~300x less.</strong> Same ratio for any range. Memory should follow the samples. What I actually saw on the pod:</p>
+<table>
+<thead>
+<tr>
+<th>reading</th>
+<th>range</th>
+<th>samples read</th>
+<th>Thanos Query memory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>raw <code>node_cpu_seconds_total</code></td>
+<td>6h, all nodes</td>
+<td>~4.7M</td>
+<td>~1.8GiB in 3 minutes, OOM even at 2Gi</td>
+</tr>
+<tr>
+<td>the recording rule</td>
+<td>5m, all nodes</td>
+<td>~220</td>
+<td><strong>35-56MiB</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Honestly, I know those two rows are not the same range. They are just used to give information.</p>
+<p><img alt="Thanos Query memory after the rule" src="images/2026/12/04.png" /></p>
+<p>And on the Prometheus side, the rule costs almost no CPU:</p>
+<p><img alt="Prometheus CPU before and after the rule started at 12:35" src="images/2026/12/05.png" /></p>
+<p>The big spikes (~0.8 core) around 11:30-12:20 are <strong>not</strong> the rule, it only started at 12:35. That is me opening the old dashboard: a 6h range goes Thanos Query -&gt; sidecar -&gt; Prometheus, so Prometheus had to read all the raw per-core data too. After 12:35 the line is back to ~0.05 core, same as before.</p>
+<hr />
+<h1 id="gotchas">Gotchas</h1>
+<ul>
+<li><strong>No history.</strong> The new metric only exists from the moment the rule is created. My CPU panels showed nothing before 12:35 that day. Backfill if you really need the old data.</li>
+<li><strong><code>rate[5m]</code> smooths things.</strong> A CPU spike shorter than 5 minutes will look flat. Fine for a capacity dashboard, not fine for debugging.</li>
+<li><strong>Rules see what the scrape sees.</strong> My negative CPU values came from the data, not from the rule. Hence the <code>clamp</code>.</li>
+</ul>
+<hr />
+<h1 id="conclusion">Conclusion</h1>
+<p>Trade-off: the new metric starts with zero history and is stuck with a 5m window, but you get dashboards that don't OOM your query layer.</p>
+<p>Something fun I learned:</p>
+<ul>
+<li>Adding RAM doesn't fix "too many samples". It just makes the OOM come a bit later.</li>
+<li>High-cardinality metrics like per-core CPU get expensive in a hurry once a node has shit load of cores.</li>
+<li>A recording rule is just a PromQL query that Prometheus runs every interval and stores as a new metric. The cost is fixed and you pay it on the Prometheus side.</li>
+<li>Compare the cost in <strong>samples</strong>, not series.</li>
+<li>I used AI to help me finish this article xD</li>
+</ul>
+<p>To be honest, I never write recording rules for a dashboard that works fine. It took an OOM to show me where it hurts, and that's how most fixes happen anyway. No pain, no fix. If it works, don't touch it, LOL</p>
+
+
+             
+ 
+            
+            
+            
+
+
+
+
+
+
+
+            <hr/>
+        </div>
+        <section id="article-sidebar" class="span2">
+            <h4>Published</h4>
+            <time itemprop="dateCreated" datetime="2026-12-21T00:00:00+07:00">Mon 21 December 2026</time>
+            <h4>Category</h4>
+            <a class="category-link" href="https://blackmetalz.github.io/categories.html#knowledge-base-ref">Knowledge Base</a>
+            <h4>Tags</h4>
+            <ul class="list-of-tags tags-in-article">
+                <li><a href="https://blackmetalz.github.io/tags.html#k8s-ref">k8s
+                    <span class="superscript">14</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#monitoring-ref">monitoring
+                    <span class="superscript">1</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#prometheus-ref">prometheus
+                    <span class="superscript">1</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#thanos-ref">thanos
+                    <span class="superscript">1</span>
+</a></li>
+            </ul>
+<h4>Contact</h4>
+<div id="sidebar-social-link">
+</div>
+            
+
+
+
+
+
+            
+
+
+
+
+
+        </section>
+</div>
+</article>
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div class="pswp" tabindex="-1" role="dialog" aria-hidden="true">
+
+    <!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+    <div class="pswp__bg"></div>
+
+    <!-- Slides wrapper with overflow:hidden. -->
+    <div class="pswp__scroll-wrap">
+
+        <!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+        <div class="pswp__container">
+            <div class="pswp__item"></div>
+            <div class="pswp__item"></div>
+            <div class="pswp__item"></div>
+        </div>
+
+        <!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+        <div class="pswp__ui pswp__ui--hidden">
+
+            <div class="pswp__top-bar">
+
+                <!--  Controls are self-explanatory. Order can be changed. -->
+
+                <div class="pswp__counter"></div>
+
+                <button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+
+                <button class="pswp__button pswp__button--share" title="Share"></button>
+
+                <button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+
+                <button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+
+                <!-- Preloader demo https://codepen.io/dimsemenov/pen/yyBWoR -->
+                <!-- element will get class pswp__preloader--active when preloader is running -->
+                <div class="pswp__preloader">
+                    <div class="pswp__preloader__icn">
+                      <div class="pswp__preloader__cut">
+                        <div class="pswp__preloader__donut"></div>
+                      </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+                <div class="pswp__share-tooltip"></div>
+            </div>
+
+            <button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+            </button>
+
+            <button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+            </button>
+
+            <div class="pswp__caption">
+                <div class="pswp__caption__center"></div>
+            </div>
+
+        </div>
+
+    </div>
+
+</div>                    </div>
+                    <div class="span1"></div>
+                </div>
+            </div>
+        </div>
+<footer>
+
+
+
+
+    <div id="fpowered">
+        Powered by: <a href="http://getpelican.com/" title="Pelican Home Page" target="_blank" rel="nofollow noopener noreferrer">Pelican</a>
+        Theme: <a href="https://elegant.oncrashreboot.com/" title="Theme Elegant Home Page" target="_blank" rel="nofollow noopener noreferrer">Elegant</a>
+    </div>
+</footer>            <script src="//code.jquery.com/jquery.min.js"></script>
+        <script src="//netdna.bootstrapcdn.com/twitter-bootstrap/2.3.2/js/bootstrap.min.js"></script>
+        <script src="https://blackmetalz.github.io/theme/js/elegant.prod.9e9d5ce754.js"></script>
+        <script>
+            function validateForm(query)
+            {
+                return (query.length > 0);
+            }
+        </script>
+
+    <script>
+    (function () {
+        if (window.location.hash.match(/^#comment-\d+$/)) {
+            $('#comment_thread').collapse('show');
+        }
+    })();
+    window.onhashchange=function(){
+        if (window.location.hash.match(/^#comment-\d+$/))
+            window.location.reload(true);
+    }
+    $('#comment_thread').on('shown', function () {
+        var link = document.getElementById('comment-accordion-toggle');
+        var old_innerHTML = link.innerHTML;
+        $(link).fadeOut(200, function() {
+            $(this).text('Click here to hide comments').fadeIn(200);
+        });
+        $('#comment_thread').on('hidden', function () {
+            $(link).fadeOut(200, function() {
+                $(this).text(old_innerHTML).fadeIn(200);
+            });
+        })
+    })
+</script>
+
+    </body>
+    <!-- Theme: Elegant built for Pelican
+        License : MIT -->
+</html>
