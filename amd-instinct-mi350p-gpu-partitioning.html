@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <link rel="stylesheet" type="text/css" href="https://blackmetalz.github.io/theme/css/elegant.prod.9e9d5ce754.css" media="screen">
+        <link rel="stylesheet" type="text/css" href="https://blackmetalz.github.io/theme/css/custom.css" media="screen">
+
+        <link rel="dns-prefetch" href="//fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com/" crossorigin>
+
+        <meta name="author" content="kienlt" />
+
+        <meta property="og:type" content="article" />
+        <meta name="twitter:card" content="summary">
+
+<meta name="keywords" content="amd, nvidia, hpc, ai, gpu, devops, Knowledge Base, " />
+
+<meta property="og:title" content="AMD Instinct MI350P: Splitting One GPU Into Four "/>
+<meta property="og:url" content="https://blackmetalz.github.io/amd-instinct-mi350p-gpu-partitioning.html" />
+<meta property="og:description" content="" />
+<meta property="og:site_name" content="Kienlt&#39;s notebook" />
+<meta property="og:article:author" content="kienlt" />
+<meta property="og:article:published_time" content="2026-12-28T00:00:00+07:00" />
+<meta name="twitter:title" content="AMD Instinct MI350P: Splitting One GPU Into Four ">
+<meta name="twitter:description" content="">
+
+        <title>AMD Instinct MI350P: Splitting One GPU Into Four  · Kienlt&#39;s notebook
+</title>
+        <link href="https://blackmetalz.github.io/feeds/all.atom.xml" type="application/atom+xml" rel="alternate" title="Kienlt&#39;s notebook - Full Atom Feed" />
+
+
+
+    </head>
+    <body>
+        <div id="content">
+            <div class="navbar navbar-static-top">
+                <div class="navbar-inner">
+                    <div class="container-fluid">
+                        <a class="btn btn-navbar" data-toggle="collapse" data-target=".nav-collapse">
+                            <span class="icon-bar"></span>
+                            <span class="icon-bar"></span>
+                            <span class="icon-bar"></span>
+                        </a>
+                        <a class="brand" href="https://blackmetalz.github.io/"><span class=site-name>Kienlt's notebook</span></a>
+                        <div class="nav-collapse collapse">
+                            <ul class="nav pull-right top-menu">
+                                <li >
+                                    <a href=
+                                       https://blackmetalz.github.io
+                                    >Home</a>
+                                </li>
+                                <li ><a href="https://blackmetalz.github.io/categories.html">Categories</a></li>
+                                <li ><a href="https://blackmetalz.github.io/tags.html">Tags</a></li>
+                                <li ><a href="https://blackmetalz.github.io/archives.html">Archives</a></li>
+                                <li><form class="navbar-search" action="https://blackmetalz.github.io/search.html" onsubmit="return validateForm(this.elements['q'].value);"> <input type="text" class="search-query" placeholder="Search" name="q" id="tipue_search_input"></form></li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="container-fluid">
+                <div class="row-fluid">
+                    <div class="span1"></div>
+                    <div class="span10">
+<article itemscope>
+<div class="row-fluid">
+    <header class="page-header span10 offset2">
+        <h1>
+            <a href="https://blackmetalz.github.io/amd-instinct-mi350p-gpu-partitioning.html">
+                AMD Instinct MI350P: Splitting One GPU Into Four
+            </a>
+        </h1>
+    </header>
+</div>
+
+<div class="row-fluid">
+        <div class="span8 offset2 article-content">
+            
+            <p>TLDR: One MI350P can be split into 2 or 4 equal parts, but only the compute is split. <strong>The memory stays one shared pool</strong>, and by default each part just gets a limit on how much of it can be used.</p>
+<hr />
+<h1 id="1-why-im-writing-this">1. Why I'm Writing This</h1>
+<p>In <a href="https://blackmetalz.github.io/amd-instinct-mi350p-first-notes.html">the previous article</a> I wrote that the MI350P keeps only one memory partition, and that I was not sure what that means in practice.</p>
+<p>So this is that article. On NVIDIA, we have MIG. AMD calls it GPU partitioning. No idea what it will be, let's try!</p>
+<hr />
+<h1 id="2-what-amd-lets-me-do-on-this-card">2. What AMD Lets Me Do on This Card</h1>
+<p>Well, we need to check what it's capable of. For each GPU, the <code>amdgpu</code> driver has 3 small files that answer this.</p>
+<p>Let's try to understand this shit:</p>
+<ol>
+<li><code>available_compute_partition</code>: how can I split the compute? With <code>SPX</code>, <code>DPX</code> or <code>CPX</code>.</li>
+<li><code>current_compute_partition</code>: how is it split now? <code>SPX</code> means not split, still one GPU.</li>
+<li><code>current_memory_partition</code>: how is the memory split now? <code>NPS1</code> means not split, one pool.</li>
+</ol>
+<p>And the closest thing on NVIDIA:</p>
+<ul>
+<li><code>available_compute_partition</code>: the list of available MIG profiles, <code>nvidia-smi mig -lgip</code>.</li>
+<li><code>current_compute_partition</code>: the list of MIG slices I created, <code>nvidia-smi mig -lgi</code>.</li>
+<li><code>current_memory_partition</code>: nothing. On MIG the memory comes with the profile, like the <code>20gb</code> in <code>3g.20gb</code>.</li>
+</ul>
+<p>So compute and memory are <strong>2 separate settings</strong>. That is the most important thing here, let's take them one by one.</p>
+<h3 id="compute-spx-dpx-cpx">Compute: SPX, DPX, CPX</h3>
+<p>From the last article: this card has 4 XCDs (the compute dies), and each one has 32 CUs (Compute Unit). The 3 modes are just AMD's 3 ways to group those 4 XCDs.</p>
+<p>The full names are only useful for remembering xD:</p>
+<ul>
+<li><strong>SPX</strong> (Single Partition X-celerator): everything in one part. This is the default.</li>
+<li><strong>DPX</strong> (Dual Partition X-celerator): cut in half.</li>
+<li><strong>CPX</strong> (Core Partitioned X-celerator): every XCD is on its own.</li>
+</ul>
+<p><img alt="SPX keeps 4 XCDs in 1 part with 128 CUs, DPX makes 2 parts with 2 XCDs and 64 CUs each, CPX makes 4 parts with 1 XCD and 32 CUs each" src="../images/2026/12/19.png" /></p>
+<p>The cut is always between XCDs, never inside one. That is why the maximum is 4, and why the parts are always equal.</p>
+<h3 id="memory-nps1">Memory: NPS1</h3>
+<p>NPS means <strong>NUMA Per Socket</strong>, and the number is how many memory pools one GPU has. So <code>NPS1</code> = 1 pool.</p>
+<p>Why only 1? Look at what is inside the card:</p>
+<p><img alt="Inside one MI350P GPU: 4 XCDs sit on a single IOD, and 4 HBM stacks of 36 GB each are around it" src="../images/2026/12/18.png" /></p>
+<p>There are 4 XCDs, but only <strong>one IOD (I/O Die)</strong>, and all 4 HBM stacks connect to it. <a href="https://rocm.docs.amd.com/en/latest/reference/gpu-arch/mi350.html#compute-and-memory-partitioning">AMD's docs</a> say it in one sentence:</p>
+<p><em>"Because the MI350P has a single IOD, it supports up to four compute partitions and a single (NPS1) memory partition across its 144GB."</em></p>
+<p>The bigger MI350X has 2 IODs, so it can have 2 pools, one per IOD (<code>NPS2</code>).</p>
+<p>So how do you split only 1 memory partition? You don't. In CPX the compute is cut into 4, and all 4 parts use the same pool:</p>
+<p><img alt="In CPX the 4 XCDs become 4 separate parts with 32 CUs each, but all of them connect to one shared 144 GB HBM pool, NPS1" src="../images/2026/12/20.png" /></p>
+<p>Remember the office buildings from the last article? CPX turns the 4 buildings into 4 separate companies, but they still share the same warehouses. If you haven't read that fuckin' article, please read first because, it is required to understand content in this article xD</p>
+<h3 id="so-who-stops-one-part-from-taking-all-the-memory">So Who Stops One Part From Taking All the Memory?</h3>
+<p>There is a third setting for that: the memory allocation mode. I found it in the help of <code>amd-smi set</code>, and I had never heard of it until this article.</p>
+<p>It has 2 values (<a href="https://rocm.docs.amd.com/projects/amdsmi/en/latest/how-to/amdsmi-cli-tool.html">AMD SMI docs</a>):</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>How much one part can take, in CPX</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CAPPING</code></td>
+<td>An even share: 144 / 4 = 36 GB</td>
+</tr>
+<tr>
+<td><code>ALL</code></td>
+<td>Everything, up to the full 144 GB</td>
+</tr>
+</tbody>
+</table>
+<p>For a sysadmin guy: MIG is like giving each user their own disk. This is one big disk with a quota per user, and <code>ALL</code> removes the quota.</p>
+<hr />
+<h1 id="3-mig-vs-amd-partitioning">3. MIG vs AMD Partitioning</h1>
+<p>If you come from MIG like me, SPX, DPX and CPX look like MIG profiles. They are not:</p>
+<ul>
+<li><strong>MIG</strong>: I create the slices one by one, and each slice has its own profile. On an A100 40GB I can have <code>3g.20gb</code> + <code>2g.10gb</code> + <code>1g.5gb</code> on the same card.</li>
+<li><strong>AMD</strong>: it is one switch for the whole card. I pick a mode, and the card is cut into equal parts. No big part next to a small part.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>NVIDIA MIG</th>
+<th>AMD on MI350P</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sizes</td>
+<td>Several profile sizes, <a href="https://docs.nvidia.com/datacenter/tesla/mig-user-guide/getting-started-with-mig.html">can be mixed</a></td>
+<td>Equal parts only: 1, 2 or 4</td>
+</tr>
+<tr>
+<td>Max parts</td>
+<td><a href="https://docs.nvidia.com/datacenter/tesla/mig-user-guide/supported-mig-profiles.html">7</a></td>
+<td>4</td>
+</tr>
+<tr>
+<td>Compute</td>
+<td>Each slice has its own</td>
+<td>Each part has its own XCDs</td>
+</tr>
+<tr>
+<td>Memory size</td>
+<td><a href="https://docs.nvidia.com/datacenter/tesla/mig-user-guide/concepts.html">Each slice has its own</a></td>
+<td>One shared pool, with a limit per part</td>
+</tr>
+<tr>
+<td>Memory bandwidth</td>
+<td>Each slice has its own memory controllers and cache</td>
+<td>Shared (my guess from NPS1, not measured)</td>
+</tr>
+<tr>
+<td>What the app sees</td>
+<td>One CUDA device per slice</td>
+<td>One GPU per part</td>
+</tr>
+<tr>
+<td>Survives a reboot?</td>
+<td><a href="https://docs.nvidia.com/datacenter/tesla/mig-user-guide/getting-started-with-mig.html">Not by itself</a>, but <a href="https://github.com/NVIDIA/mig-parted/tree/main/deployments/systemd">nvidia-mig-manager</a>, a systemd service from mig-parted, puts the slices back at boot</td>
+<td>No, back to SPX, according to the <a href="https://instinct.docs.amd.com/projects/amdgpu-docs/en/latest/gpu-partitioning/mi300x/overview.html">MI300X guide</a> (that guide is for the MI300X, not this card)</td>
+</tr>
+</tbody>
+</table>
+<p>The memory bandwidth row is the one I would worry about. If one part reads and writes memory like crazy, the other 3 may get slower AF. This is only my guess from NPS1, I have not measured it.</p>
+<p>Another note: <a href="https://rocm.docs.amd.com/en/latest/reference/gpu-arch/mi350.html#compute-and-memory-partitioning">AMD's docs</a> say "full isolation between partitions" for the MI350X and MI355X, but not for the MI350P.</p>
+<hr />
+<h1 id="4-what-happens-when-i-split-it">4. What Happens When I Split It</h1>
+<p>I tried it on one GPU with a few small PyTorch scripts, and this is what I learned.</p>
+<h3 id="one-gpu-becomes-four">One GPU Becomes Four</h3>
+<p>Changing the mode is one <code>amd-smi</code> command, and going back to <code>SPX</code> is the same. No reboot required, both ways. Just 2 things to remember: nothing should be running on that GPU, and if you don't say which GPU, <code>amd-smi</code> changes all of them, LOL.</p>
+<p>In CPX, one GPU becomes 4 devices, and PyTorch sees them as 4 separate GPUs too. The app does not know that they are pieces of the same card, they all have the same name. The memory mode is <code>CAPPING</code> by default, so each part gets 144 / 4 = 36 GB.</p>
+<h3 id="the-memory-question">The Memory Question</h3>
+<p>This is the reason for the whole article: can one part take more than its share?</p>
+<p>I thought switching from <code>CAPPING</code> to <code>ALL</code> was enough to make it work. It is not that simple, because there are 2 different limits:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>One single allocation</th>
+<th>Everything one part holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CAPPING</code> (default)</td>
+<td>Up to 36 GiB</td>
+<td>Up to <strong>36 GiB</strong></td>
+</tr>
+<tr>
+<td><code>ALL</code></td>
+<td>Up to 36 GiB</td>
+<td>The <strong>whole pool</strong>, shared with the other 3 parts (I only tested a part of it)</td>
+</tr>
+</tbody>
+</table>
+<p><code>ALL</code> only changes the last column. It looks like one allocation bigger than the share fails in both modes, but with <code>ALL</code> many small ones can go over it. The <a href="https://github.com/ROCm/rocm-systems/blob/develop/projects/clr/hipamd/src/hip_memory.cpp">HIP source</a> agrees: <code>hipMalloc</code> refuses any single allocation bigger than the total the device reports, before it even looks at the free memory. (I read the <code>develop</code> branch, which may not be the exact version I used.)</p>
+<p>One more trap with <code>ALL</code>: each part only counts <strong>its own</strong> memory. When one part takes a big piece of the pool, the others still report all of it as free, LOL. To see what is really used, look at the first part in <code>amd-smi monitor</code>, that line is the <strong>whole card</strong>.</p>
+<p>And the answer to the question from the last article, in one sentence, at least from what I tested: <strong>the compute is really split, the memory is only split by a quota.</strong> If different people share the card, keep <code>CAPPING</code>. With <code>ALL</code>, one part can take the memory of the others, and they can't even see it.</p>
+<p>If you know the NVIDIA side, this is where I would put them:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Compute</th>
+<th>Memory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>NVIDIA MIG</td>
+<td>Separate</td>
+<td>Separate</td>
+</tr>
+<tr>
+<td>AMD MI350P CPX + <code>CAPPING</code></td>
+<td>Separate</td>
+<td>One pool, with a quota</td>
+</tr>
+<tr>
+<td>AMD MI350P CPX + <code>ALL</code></td>
+<td>Separate</td>
+<td>One pool, no quota</td>
+</tr>
+<tr>
+<td><a href="https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-sharing.html">NVIDIA time-slicing</a></td>
+<td>Shared, apps take turns</td>
+<td>Shared, no quota</td>
+</tr>
+</tbody>
+</table>
+<p>So <code>ALL</code> looks like time-slicing for the memory, but not for the compute: each part still has its own XCD.</p>
+<p>When is <code>ALL</code> useful? When the parts need <strong>different</strong> amounts of memory. For example one model needs 60 GB and three small ones need 20 GB each: 120 GB in total, it fits in the card, but <code>CAPPING</code> would block the big one. I have not tested what happens when the total goes over 144 GB.</p>
+<h3 id="how-fast-is-one-part">How Fast Is One Part?</h3>
+<p>One part has 1/4 of the CUs. Does it give 1/4 of the speed? I ran the same matrix multiplication on a whole card, on one part alone, and on all 4 parts at the same time. 2 things here:</p>
+<ul>
+<li><strong>Splitting cost almost nothing in my test.</strong> 4 parts together are about as fast as a whole GPU.</li>
+<li><strong>One part alone is faster than 1/4.</strong> When the neighbors start working, it slows down.</li>
+</ul>
+<p>So even with its own XCD, a part is not fully alone. From what I saw, it is the fuckin' power: the 4 parts share the same 600 W of the card. When they all work, the card hits that limit and lowers the clock for everybody. The XCDs are separate, but the power budget is shared, just like the memory.</p>
+<p>For a sysadmin guy: do not benchmark one part on an idle card and promise that number to a user xD</p>
+<hr />
+<h1 id="5-so-when-would-i-split-a-gpu">5. So When Would I Split a GPU?</h1>
+<p>I would split when:</p>
+<ul>
+<li><strong>The jobs are small.</strong> Each one fits in 36 GB and does not need a whole card. 4 jobs run at the same time, and the card loses almost nothing.</li>
+<li><strong>A few people share one card</strong> and everybody wants their own GPU. Keep <code>CAPPING</code>, so nobody can take the memory of the others.</li>
+</ul>
+<p>I would not split when:</p>
+<ul>
+<li><strong>One model needs the speed.</strong> <code>ALL</code> can give one part more memory, but it still has only 1/4 of the CUs.</li>
+<li><strong>The speed must be stable.</strong> One part slows down only because the other 3 parts started working.</li>
+<li><strong>I need parts with different sizes.</strong> MIG can do that, this card can't.</li>
+</ul>
+<p>I split only one GPU and compared it with another card, using one matrix multiplication test, not a real workload. I also have not tried it on Kubernetes, maybe that is another article xD</p>
+<hr />
+<h1 id="6-what-i-learned">6. What I Learned</h1>
+<ul>
+<li>From what I tested on the MI350P, compute is split by real hardware, memory is just split by a quota.</li>
+<li>While set mode to <strong>ALL</strong>, it still fail with a lot of free memory, and I was thinking what the fuck is this. Then I tried smaller pieces and it worked. So it looks like one single allocation can't be bigger than the even share (36 GiB), but the total can.</li>
+<li>The 4 parts share one 600 W power budget, so the speed of one part depends on what the other 3 are doing.</li>
+</ul>
+
+
+             
+ 
+            
+            
+            
+
+
+
+
+
+
+
+            <hr/>
+        </div>
+        <section id="article-sidebar" class="span2">
+            <h4>Published</h4>
+            <time itemprop="dateCreated" datetime="2026-12-28T00:00:00+07:00">Mon 28 December 2026</time>
+            <h4>Category</h4>
+            <a class="category-link" href="https://blackmetalz.github.io/categories.html#knowledge-base-ref">Knowledge Base</a>
+            <h4>Tags</h4>
+            <ul class="list-of-tags tags-in-article">
+                <li><a href="https://blackmetalz.github.io/tags.html#ai-ref">ai
+                    <span class="superscript">4</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#amd-ref">amd
+                    <span class="superscript">2</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#devops-ref">devops
+                    <span class="superscript">11</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#gpu-ref">gpu
+                    <span class="superscript">2</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#hpc-ref">hpc
+                    <span class="superscript">4</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#nvidia-ref">nvidia
+                    <span class="superscript">4</span>
+</a></li>
+            </ul>
+<h4>Contact</h4>
+<div id="sidebar-social-link">
+</div>
+            
+
+
+
+
+
+            
+
+
+
+
+
+        </section>
+</div>
+</article>
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div class="pswp" tabindex="-1" role="dialog" aria-hidden="true">
+
+    <!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+    <div class="pswp__bg"></div>
+
+    <!-- Slides wrapper with overflow:hidden. -->
+    <div class="pswp__scroll-wrap">
+
+        <!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+        <div class="pswp__container">
+            <div class="pswp__item"></div>
+            <div class="pswp__item"></div>
+            <div class="pswp__item"></div>
+        </div>
+
+        <!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+        <div class="pswp__ui pswp__ui--hidden">
+
+            <div class="pswp__top-bar">
+
+                <!--  Controls are self-explanatory. Order can be changed. -->
+
+                <div class="pswp__counter"></div>
+
+                <button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+
+                <button class="pswp__button pswp__button--share" title="Share"></button>
+
+                <button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+
+                <button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+
+                <!-- Preloader demo https://codepen.io/dimsemenov/pen/yyBWoR -->
+                <!-- element will get class pswp__preloader--active when preloader is running -->
+                <div class="pswp__preloader">
+                    <div class="pswp__preloader__icn">
+                      <div class="pswp__preloader__cut">
+                        <div class="pswp__preloader__donut"></div>
+                      </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+                <div class="pswp__share-tooltip"></div>
+            </div>
+
+            <button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+            </button>
+
+            <button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+            </button>
+
+            <div class="pswp__caption">
+                <div class="pswp__caption__center"></div>
+            </div>
+
+        </div>
+
+    </div>
+
+</div>                    </div>
+                    <div class="span1"></div>
+                </div>
+            </div>
+        </div>
+<footer>
+
+
+
+
+    <div id="fpowered">
+        Powered by: <a href="http://getpelican.com/" title="Pelican Home Page" target="_blank" rel="nofollow noopener noreferrer">Pelican</a>
+        Theme: <a href="https://elegant.oncrashreboot.com/" title="Theme Elegant Home Page" target="_blank" rel="nofollow noopener noreferrer">Elegant</a>
+    </div>
+</footer>            <script src="//code.jquery.com/jquery.min.js"></script>
+        <script src="//netdna.bootstrapcdn.com/twitter-bootstrap/2.3.2/js/bootstrap.min.js"></script>
+        <script src="https://blackmetalz.github.io/theme/js/elegant.prod.9e9d5ce754.js"></script>
+        <script>
+            function validateForm(query)
+            {
+                return (query.length > 0);
+            }
+        </script>
+
+    <script>
+    (function () {
+        if (window.location.hash.match(/^#comment-\d+$/)) {
+            $('#comment_thread').collapse('show');
+        }
+    })();
+    window.onhashchange=function(){
+        if (window.location.hash.match(/^#comment-\d+$/))
+            window.location.reload(true);
+    }
+    $('#comment_thread').on('shown', function () {
+        var link = document.getElementById('comment-accordion-toggle');
+        var old_innerHTML = link.innerHTML;
+        $(link).fadeOut(200, function() {
+            $(this).text('Click here to hide comments').fadeIn(200);
+        });
+        $('#comment_thread').on('hidden', function () {
+            $(link).fadeOut(200, function() {
+                $(this).text(old_innerHTML).fadeIn(200);
+            });
+        })
+    })
+</script>
+
+    </body>
+    <!-- Theme: Elegant built for Pelican
+        License : MIT -->
+</html>

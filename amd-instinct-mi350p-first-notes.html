@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <link rel="stylesheet" type="text/css" href="https://blackmetalz.github.io/theme/css/elegant.prod.9e9d5ce754.css" media="screen">
+        <link rel="stylesheet" type="text/css" href="https://blackmetalz.github.io/theme/css/custom.css" media="screen">
+
+        <link rel="dns-prefetch" href="//fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com/" crossorigin>
+
+        <meta name="author" content="kienlt" />
+
+        <meta property="og:type" content="article" />
+        <meta name="twitter:card" content="summary">
+
+<meta name="keywords" content="amd, nvidia, hpc, ai, gpu, devops, kubernetes, Knowledge Base, " />
+
+<meta property="og:title" content="AMD Instinct MI350P: First Notes From Someone Who Only Knew a Little about NVIDIA "/>
+<meta property="og:url" content="https://blackmetalz.github.io/amd-instinct-mi350p-first-notes.html" />
+<meta property="og:description" content="" />
+<meta property="og:site_name" content="Kienlt&#39;s notebook" />
+<meta property="og:article:author" content="kienlt" />
+<meta property="og:article:published_time" content="2026-12-27T00:00:00+07:00" />
+<meta name="twitter:title" content="AMD Instinct MI350P: First Notes From Someone Who Only Knew a Little about NVIDIA ">
+<meta name="twitter:description" content="">
+
+        <title>AMD Instinct MI350P: First Notes From Someone Who Only Knew a Little about NVIDIA  · Kienlt&#39;s notebook
+</title>
+        <link href="https://blackmetalz.github.io/feeds/all.atom.xml" type="application/atom+xml" rel="alternate" title="Kienlt&#39;s notebook - Full Atom Feed" />
+
+
+
+    </head>
+    <body>
+        <div id="content">
+            <div class="navbar navbar-static-top">
+                <div class="navbar-inner">
+                    <div class="container-fluid">
+                        <a class="btn btn-navbar" data-toggle="collapse" data-target=".nav-collapse">
+                            <span class="icon-bar"></span>
+                            <span class="icon-bar"></span>
+                            <span class="icon-bar"></span>
+                        </a>
+                        <a class="brand" href="https://blackmetalz.github.io/"><span class=site-name>Kienlt's notebook</span></a>
+                        <div class="nav-collapse collapse">
+                            <ul class="nav pull-right top-menu">
+                                <li >
+                                    <a href=
+                                       https://blackmetalz.github.io
+                                    >Home</a>
+                                </li>
+                                <li ><a href="https://blackmetalz.github.io/categories.html">Categories</a></li>
+                                <li ><a href="https://blackmetalz.github.io/tags.html">Tags</a></li>
+                                <li ><a href="https://blackmetalz.github.io/archives.html">Archives</a></li>
+                                <li><form class="navbar-search" action="https://blackmetalz.github.io/search.html" onsubmit="return validateForm(this.elements['q'].value);"> <input type="text" class="search-query" placeholder="Search" name="q" id="tipue_search_input"></form></li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="container-fluid">
+                <div class="row-fluid">
+                    <div class="span1"></div>
+                    <div class="span10">
+<article itemscope>
+<div class="row-fluid">
+    <header class="page-header span10 offset2">
+        <h1>
+            <a href="https://blackmetalz.github.io/amd-instinct-mi350p-first-notes.html">
+                AMD Instinct MI350P: First Notes From Someone Who Only Knew a Little about NVIDIA
+            </a>
+        </h1>
+    </header>
+</div>
+
+<div class="row-fluid">
+        <div class="span8 offset2 article-content">
+            
+            <p>TLDR: AMD and NVIDIA use different names, but the layers do almost the same jobs. PyTorch code ran without edits, I only changed the image. The real difference on this card is <strong>how the GPUs talk to each other</strong>.</p>
+<hr />
+<h1 id="1-why-im-writing-this">1. Why I'm Writing This</h1>
+<p>I'm a sysadmin guy who has only taken care of NVIDIA GPUs. But NVIDIA GPUs are fuckin' hard to get these days, so when I got a chance to try the AMD Instinct MI350P, I took it. How much of what I know still works there?</p>
+<p>This is just me writing something fun while learning AMD.</p>
+<hr />
+<h1 id="2-different-names-same-jobs">2. Different Names, Same Jobs</h1>
+<p>From the app down to the hardware:</p>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>NVIDIA</th>
+<th>AMD</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>App</td>
+<td>PyTorch, vLLM</td>
+<td>PyTorch, vLLM (ROCm build)</td>
+</tr>
+<tr>
+<td>GPU communication library</td>
+<td>NCCL</td>
+<td>RCCL</td>
+</tr>
+<tr>
+<td>Software platform</td>
+<td>CUDA</td>
+<td>ROCm</td>
+</tr>
+<tr>
+<td>Compute block inside the GPU</td>
+<td>SM (Streaming Multiprocessor)</td>
+<td>CU (Compute Unit)</td>
+</tr>
+<tr>
+<td>GPU memory</td>
+<td>HBM (High Bandwidth Memory)</td>
+<td>HBM</td>
+</tr>
+</tbody>
+</table>
+<p>And the tools I touch as a sysadmin guy:</p>
+<table>
+<thead>
+<tr>
+<th>Job</th>
+<th>NVIDIA</th>
+<th>AMD</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Look at the GPU</td>
+<td><code>nvidia-smi</code></td>
+<td><code>amd-smi</code></td>
+</tr>
+<tr>
+<td>Show how GPUs are connected</td>
+<td><code>nvidia-smi topo -m</code></td>
+<td><code>amd-smi topology</code></td>
+</tr>
+<tr>
+<td>Metrics for Prometheus</td>
+<td><a href="https://github.com/NVIDIA/dcgm-exporter">DCGM Exporter</a></td>
+<td><a href="https://instinct.docs.amd.com/projects/device-metrics-exporter/en/latest/">Device Metrics Exporter</a></td>
+</tr>
+<tr>
+<td>GPU software on K8s</td>
+<td>GPU Operator</td>
+<td><a href="https://instinct.docs.amd.com/projects/gpu-operator/en/latest/">AMD GPU Operator</a></td>
+</tr>
+<tr>
+<td>Request a GPU in a pod</td>
+<td><code>nvidia.com/gpu</code></td>
+<td><code>amd.com/gpu</code></td>
+</tr>
+<tr>
+<td>Split one GPU</td>
+<td>MIG</td>
+<td>GPU partitioning</td>
+</tr>
+</tbody>
+</table>
+<p>Same job does <strong>not</strong> mean same thing inside. Two examples:</p>
+<ul>
+<li><strong>SM vs CU:</strong> they are built differently, so comparing the counts means nothing.</li>
+<li><strong>MIG vs partitioning:</strong> MIG has several profile sizes. AMD <a href="https://rocm.docs.amd.com/en/latest/reference/gpu-arch/mi350.html#compute-and-memory-partitioning">splits into equal parts along the XCDs</a> (the compute dies, explained in section 4), up to 4 on the MI350P. The same doc says the MI350P keeps only one memory partition, while MIG gives each slice its own memory. I was not sure what that means in practice, so I tried it in <a href="https://blackmetalz.github.io/amd-instinct-mi350p-gpu-partitioning.html">the next article</a> xD</li>
+</ul>
+<p>For daily work, most of them are just new names. </p>
+<hr />
+<h1 id="3-what-is-the-mi350p">3. What Is the MI350P?</h1>
+<p><strong>Instinct</strong> is AMD's data center GPU line. The MI350P comes as a normal PCIe card. You can plug 8 of these cards into a normal server, no HGX/DGX-style box needed.</p>
+<p><img alt="A hand holding an AMD Instinct MI350P card above an open server" src="../images/2026/12/08.jpg" /></p>
+<p><em>Photo: <a href="https://www.storagereview.com/review/amd-instinct-mi350p-first-look">StorageReview, AMD Instinct MI350P First Look</a>.</em></p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>MI350P</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Form factor</td>
+<td>PCIe card, air-cooled</td>
+</tr>
+<tr>
+<td>Compute dies (XCD)</td>
+<td>4</td>
+</tr>
+<tr>
+<td>Compute Units (CU)</td>
+<td>128</td>
+</tr>
+<tr>
+<td>Memory</td>
+<td>144 GB HBM3E</td>
+</tr>
+<tr>
+<td>Memory bandwidth</td>
+<td>4 TB/s</td>
+</tr>
+<tr>
+<td>Power</td>
+<td>600 W max, can be lowered to 450 W</td>
+</tr>
+<tr>
+<td>GPU-to-GPU link</td>
+<td><strong>None, PCIe only</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Sources: <a href="https://www.amd.com/en/products/accelerators/instinct/mi350/mi350p.html">MI350P</a>, <a href="https://rocm.docs.amd.com/en/latest/reference/gpu-arch/mi350.html">MI350 Series architecture</a>.</p>
+<p>Remember the last row, section 5 is all about it.</p>
+<hr />
+<h1 id="4-xcd-and-cu-in-simple-words">4. XCD and CU, in Simple Words</h1>
+<p>I had never heard of XCD before. CU (Compute Unit) I had heard somewhere, but I could not tell you what it was because I didn't even understand it. LOL</p>
+<p><img alt="Zooming in from one MI350P GPU with 4 XCDs, to one XCD with 32 active CUs, to one CU with 64 stream processors and 4 matrix cores" src="../images/2026/12/10.png" /></p>
+<p><em>Read it left to right. I used AI to generate this image so I could understand it myself (No idea if it is really really true xD), based on AMD's <a href="https://rocm.docs.amd.com/en/latest/reference/gpu-arch/mi350.html">MI350 Series architecture</a> and the <a href="https://www.amd.com/en/products/accelerators/instinct/mi350/mi350p.html">MI350P specs</a>.</em></p>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>On the MI350P</th>
+<th>Job</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>XCD</strong> (Accelerator Complex Die)</td>
+<td>4</td>
+<td>Does the math, 32 active CUs in each</td>
+</tr>
+<tr>
+<td><strong>IOD</strong> (I/O Die)</td>
+<td>1</td>
+<td>Connects the XCDs to memory and PCIe, holds the 128 MB <a href="https://rocm.docs.amd.com/en/latest/reference/gpu-arch/mi350.html#memory-hierarchy">Infinity Cache</a>, a cache in front of the HBM that all 4 XCDs share</td>
+</tr>
+<tr>
+<td><strong>HBM</strong> (High Bandwidth Memory)</td>
+<td>4 stacks × 36 GB</td>
+<td>The 144 GB of GPU memory</td>
+</tr>
+</tbody>
+</table>
+<p>And a <strong>CU</strong> (Compute Unit) is the small block inside the XCD that runs the actual calculations. Each one has 64 stream processors and 4 matrix cores, and the matrix cores are the part AI workloads care about most.</p>
+<p>Text is hard to understand, that is why I'm going to give you the numbers below xD:</p>
+<div class="highlight"><pre><span></span><code>1 node      = 8 GPUs (in this example)
+1 GPU       = 4 XCDs
+1 XCD       = 32 CUs
+1 CU        = 64 stream processors + 4 matrix cores
+
+
+Whole GPU:
+  CU               = 4 XCDs  × 32 CU per XCD              = 128
+  matrix core      = 128 CUs × 4 matrix cores per CU       = 512
+  stream processor = 128 CUs × 64 stream processors per CU = 8192
+</code></pre></div>
+
+<p>I also asked myself why there are <strong>64 stream processors</strong> but only <strong>4 matrix cores</strong>, when AI is mostly matrix math. The answer is that <strong>they are not the fuckin' same size</strong>. This is what one CU can do per clock cycle, with FP16 numbers:</p>
+<table>
+<thead>
+<tr>
+<th>In one CU</th>
+<th>How many</th>
+<th>Operations each</th>
+<th>Total per clock cycle</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Stream processor</strong></td>
+<td>64</td>
+<td>4</td>
+<td>256</td>
+</tr>
+<tr>
+<td><strong>Matrix core</strong></td>
+<td>4</td>
+<td>1024</td>
+<td><strong>4096</strong></td>
+</tr>
+</tbody>
+</table>
+<p>The totals are from Table 1, page 8 of AMD's <a href="https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/white-papers/amd-cdna-4-architecture-whitepaper.pdf#page=8">CDNA 4 whitepaper</a>.</p>
+<p>Ok, what the fuck is <strong>Clock Cycle</strong></p>
+<p>A clock cycle is one tick of the chip's clock, like a drum beat that everybody follows. One tick is <strong>not</strong> one calculation: a CU has many small calculators working at the same time, so it can do 4096 operations in a single tick. The MI350P runs at up to 2.2 GHz, so that is 2.2 billion ticks per second:</p>
+<div class="highlight"><pre><span></span><code>  4096 operations per tick (one CU)
+× 128 CUs
+× 2.2 billion ticks per second
+≈ 1.15 PFLOPS
+</code></pre></div>
+
+<p>That is the same number as the FP16 MATRIX row in the brochure below (1150 TFLOPS). BF16 has the same peak speed.</p>
+<p>The MI350P brochure shows the same gap, 16 times:</p>
+<p><img alt="Table from the AMD MI350P brochure with comments: FP16 vector is 72 TFLOPS from 8192 stream processors, FP16 matrix is 1150 TFLOPS from 512 matrix cores, 16 times more" src="../images/2026/12/15.png" /></p>
+<p><em>Table from AMD's <a href="https://www.amd.com/content/dam/amd/en/documents/epyc-business-docs/other/amd-instinct-mi350p-product-brochure.pdf">MI350P brochure</a>, comments added by me.</em></p>
+<p>Still confusing? Think of the GPU as a company that does math for a living:</p>
+<table>
+<thead>
+<tr>
+<th>In the GPU</th>
+<th>In the company</th>
+<th>How many</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>XCD</strong></td>
+<td>An office building</td>
+<td>4</td>
+</tr>
+<tr>
+<td><strong>CU</strong></td>
+<td>A team inside the building</td>
+<td>32 per building</td>
+</tr>
+<tr>
+<td><strong>Stream processor</strong></td>
+<td>A person doing simple math</td>
+<td>64 per team</td>
+</tr>
+<tr>
+<td><strong>Matrix core</strong></td>
+<td>A machine built only for matrix math</td>
+<td>4 per team</td>
+</tr>
+<tr>
+<td><strong>HBM</strong></td>
+<td>The warehouses everybody shares</td>
+<td>4 × 36 GB</td>
+</tr>
+<tr>
+<td><strong>IOD</strong></td>
+<td>The roads between the buildings, the warehouses and the front gate (PCIe)</td>
+<td>1</td>
+</tr>
+</tbody>
+</table>
+<p>4 buildings × 32 teams = 128 teams. From the outside it is still one company, so you still see one GPU.</p>
+<p>One more name to remember is <code>gfx950</code>, the architecture of this card. Think like <code>amd64</code> vs <code>arm64</code> for container images: GPU code built for another architecture may not run here.</p>
+<p>As a sysadmin guy, the only time I need to think about XCDs is when I split a GPU: 4 XCDs, so 4 parts at most.</p>
+<hr />
+<h1 id="5-the-real-difference-how-the-gpus-talk">5. The Real Difference: How the GPUs Talk</h1>
+<p>The MI350P has no GPU-to-GPU link. Everything goes through PCIe, and everybody shares it:</p>
+<p><img alt="GPU 0-3 connect through PCIe switches to CPU socket 0, GPU 4-7 connect through PCIe switches to CPU socket 1, and the two sockets are linked" src="../images/2026/12/13.png" /></p>
+<p><em>Image generated with AI.</em></p>
+<p>And this is the card sitting inside a server, to show what "a PCIe card" means here:</p>
+<p><img alt="An AMD Instinct MI350P card installed inside an open Dell server" src="../images/2026/12/09.jpg" /></p>
+<p><em>Photo: <a href="https://www.storagereview.com/review/amd-instinct-mi350p-first-look">StorageReview, AMD Instinct MI350P First Look</a></em></p>
+<p><code>amd-smi topology</code> prints a lot of tables, but only 3 of them matter here I guess. How to read them (<a href="https://rocm.docs.amd.com/projects/amdsmi/en/latest/how-to/amdsmi-cli-tool.html#interpreting-hops-and-weight">AMD docs</a>):</p>
+<ul>
+<li><strong>LINK TYPE</strong>: <code>PCIE</code> for every pair, so no GPU-to-GPU link anywhere.</li>
+<li><strong>HOPS</strong>: <code>2</code> = PCIe, same CPU NUMA node. <code>3</code> = PCIe, but across two NUMA nodes.</li>
+<li><strong>WEIGHT</strong>: the cost of the path, lower is better, same idea as the distances in <code>numactl --hardware</code>.</li>
+</ul>
+<p>In the diagram above, GPU 0-3 are on CPU socket 0 and GPU 4-7 are on CPU socket 1. If a job needs 4 GPUs that talk to each other, pick them from the same NUMA node. I tried copying data between GPUs with a small PyTorch script, and staying on the same node was faster.</p>
+<p>Still PCIe though. No Infinity Fabric (AMD's GPU-to-GPU link, like NVLink on NVIDIA) on this card, so I would not use it for a big model that has to be split across many GPUs, like serving with tensor parallel. The GPUs would just wait for PCIe all day xD</p>
+<hr />
+<h1 id="6-do-i-need-to-change-my-code-to-move-to-amd">6. Do I Need to Change My Code to Move to AMD?</h1>
+<p>Not for plain PyTorch code. I kept the Python code as it was and only swapped the container image to <code>rocm/pytorch</code>. This small test multiplies two matrices on the GPU:</p>
+<div class="highlight"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--device<span class="o">=</span>/dev/kfd<span class="w"> </span>--device<span class="o">=</span>/dev/dri<span class="w"> </span>--group-add<span class="w"> </span>video<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">&#39;import torch; x=torch.ones(2,2,device=&quot;cuda&quot;); print(torch.cuda.get_device_name(0)); print(x@x)&#39;</span>
+</code></pre></div>
+
+<p>The code says <code>cuda</code>, and it prints <code>AMD Instinct MI350P</code>. LOL</p>
+<p>What did need attention (most of them generated by AI, I'm just a sysadmin guy xD):</p>
+<table>
+<thead>
+<tr>
+<th>Thing</th>
+<th>On AMD</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Code calling <code>nvidia-smi</code> or <code>pynvml</code></td>
+<td>Breaks, has to be changed</td>
+</tr>
+<tr>
+<td>FP8 models in vLLM</td>
+<td>Set <code>VLLM_ROCM_USE_AITER=1</code>. Without it FP8 was much slower than BF16, with it FP8 was about the same as BF16 (tested by myself xD)</td>
+</tr>
+<tr>
+<td><code>CUDA_VISIBLE_DEVICES</code></td>
+<td>Still works. But setting it to empty hides <strong>all</strong> GPUs, use <code>unset</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h1 id="7-so-when-would-i-use-it">7. So When Would I Use It?</h1>
+<p>When the model fits in <strong>one</strong> GPU (144 GB, and the KV cache needs a part of that). Then run it in <strong>data parallel</strong> mode, which means 8 independent copies, one per GPU:</p>
+<p><img alt="An Inference Gateway with an InferencePool sends user requests to 8 independent vLLM copies, each running Qwen3-8B BF16 on its own MI350P GPU" src="../images/2026/12/12.png" /></p>
+<p><em>Image generated with AI.</em></p>
+<p>It is a Deployment with 8 replicas: the pods never talk to each other, so the slow road between GPUs does not matter.</p>
+<p>One more note: a plain round-robin load balancer is not really enough here. On Kubernetes, you may need at least an <a href="https://gateway-api-inference-extension.sigs.k8s.io/api-types/inferencepool/">InferencePool</a> with its Endpoint Picker. Each vLLM copy has its own KV cache, so a request should go to the copy that already has its prompt prefix in the cache, or at least to one that is not full.</p>
+<p>To be honest, I have never run this part myself. I only ran vLLM in Docker containers, I have not deployed a real inference workload on Kubernetes yet, so this comes from reading the docs, not from experience xD</p>
+<p>I would not run a model in tensor parallel mode on this card, because there is no GPU-to-GPU link.</p>
+<hr />
+<h1 id="8-what-i-learned">8. What I Learned</h1>
+<ol>
+<li>For AMD Instinct MI350P, no Infinity Fabric, in my opinion the best fit is serving with data parallel mode.</li>
+<li>Most of <strong>plain PyTorch code</strong> can be migrated from NVIDIA to AMD without changing code, you only change the library or image.</li>
+<li>NVIDIA's newest GPUs still beat this card on compute power, and NVLink beats PCIe easily xD</li>
+</ol>
+
+
+             
+ 
+            
+            
+            
+
+
+
+
+
+
+
+            <hr/>
+        </div>
+        <section id="article-sidebar" class="span2">
+            <h4>Published</h4>
+            <time itemprop="dateCreated" datetime="2026-12-27T00:00:00+07:00">Sun 27 December 2026</time>
+            <h4>Category</h4>
+            <a class="category-link" href="https://blackmetalz.github.io/categories.html#knowledge-base-ref">Knowledge Base</a>
+            <h4>Tags</h4>
+            <ul class="list-of-tags tags-in-article">
+                <li><a href="https://blackmetalz.github.io/tags.html#ai-ref">ai
+                    <span class="superscript">4</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#amd-ref">amd
+                    <span class="superscript">2</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#devops-ref">devops
+                    <span class="superscript">11</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#gpu-ref">gpu
+                    <span class="superscript">2</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#hpc-ref">hpc
+                    <span class="superscript">4</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#kubernetes-ref">kubernetes
+                    <span class="superscript">2</span>
+</a></li>
+                <li><a href="https://blackmetalz.github.io/tags.html#nvidia-ref">nvidia
+                    <span class="superscript">4</span>
+</a></li>
+            </ul>
+<h4>Contact</h4>
+<div id="sidebar-social-link">
+</div>
+            
+
+
+
+
+
+            
+
+
+
+
+
+        </section>
+</div>
+</article>
+<!-- Root element of PhotoSwipe. Must have class pswp. -->
+<div class="pswp" tabindex="-1" role="dialog" aria-hidden="true">
+
+    <!-- Background of PhotoSwipe.
+         It's a separate element as animating opacity is faster than rgba(). -->
+    <div class="pswp__bg"></div>
+
+    <!-- Slides wrapper with overflow:hidden. -->
+    <div class="pswp__scroll-wrap">
+
+        <!-- Container that holds slides.
+            PhotoSwipe keeps only 3 of them in the DOM to save memory.
+            Don't modify these 3 pswp__item elements, data is added later on. -->
+        <div class="pswp__container">
+            <div class="pswp__item"></div>
+            <div class="pswp__item"></div>
+            <div class="pswp__item"></div>
+        </div>
+
+        <!-- Default (PhotoSwipeUI_Default) interface on top of sliding area. Can be changed. -->
+        <div class="pswp__ui pswp__ui--hidden">
+
+            <div class="pswp__top-bar">
+
+                <!--  Controls are self-explanatory. Order can be changed. -->
+
+                <div class="pswp__counter"></div>
+
+                <button class="pswp__button pswp__button--close" title="Close (Esc)"></button>
+
+                <button class="pswp__button pswp__button--share" title="Share"></button>
+
+                <button class="pswp__button pswp__button--fs" title="Toggle fullscreen"></button>
+
+                <button class="pswp__button pswp__button--zoom" title="Zoom in/out"></button>
+
+                <!-- Preloader demo https://codepen.io/dimsemenov/pen/yyBWoR -->
+                <!-- element will get class pswp__preloader--active when preloader is running -->
+                <div class="pswp__preloader">
+                    <div class="pswp__preloader__icn">
+                      <div class="pswp__preloader__cut">
+                        <div class="pswp__preloader__donut"></div>
+                      </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="pswp__share-modal pswp__share-modal--hidden pswp__single-tap">
+                <div class="pswp__share-tooltip"></div>
+            </div>
+
+            <button class="pswp__button pswp__button--arrow--left" title="Previous (arrow left)">
+            </button>
+
+            <button class="pswp__button pswp__button--arrow--right" title="Next (arrow right)">
+            </button>
+
+            <div class="pswp__caption">
+                <div class="pswp__caption__center"></div>
+            </div>
+
+        </div>
+
+    </div>
+
+</div>                    </div>
+                    <div class="span1"></div>
+                </div>
+            </div>
+        </div>
+<footer>
+
+
+
+
+    <div id="fpowered">
+        Powered by: <a href="http://getpelican.com/" title="Pelican Home Page" target="_blank" rel="nofollow noopener noreferrer">Pelican</a>
+        Theme: <a href="https://elegant.oncrashreboot.com/" title="Theme Elegant Home Page" target="_blank" rel="nofollow noopener noreferrer">Elegant</a>
+    </div>
+</footer>            <script src="//code.jquery.com/jquery.min.js"></script>
+        <script src="//netdna.bootstrapcdn.com/twitter-bootstrap/2.3.2/js/bootstrap.min.js"></script>
+        <script src="https://blackmetalz.github.io/theme/js/elegant.prod.9e9d5ce754.js"></script>
+        <script>
+            function validateForm(query)
+            {
+                return (query.length > 0);
+            }
+        </script>
+
+    <script>
+    (function () {
+        if (window.location.hash.match(/^#comment-\d+$/)) {
+            $('#comment_thread').collapse('show');
+        }
+    })();
+    window.onhashchange=function(){
+        if (window.location.hash.match(/^#comment-\d+$/))
+            window.location.reload(true);
+    }
+    $('#comment_thread').on('shown', function () {
+        var link = document.getElementById('comment-accordion-toggle');
+        var old_innerHTML = link.innerHTML;
+        $(link).fadeOut(200, function() {
+            $(this).text('Click here to hide comments').fadeIn(200);
+        });
+        $('#comment_thread').on('hidden', function () {
+            $(link).fadeOut(200, function() {
+                $(this).text(old_innerHTML).fadeIn(200);
+            });
+        })
+    })
+</script>
+
+    </body>
+    <!-- Theme: Elegant built for Pelican
+        License : MIT -->
+</html>
